@@ -16,7 +16,6 @@ By **@dv_Achraf** (Telegram).
 - Based on the stock HyperOS kernel (6.1.157)
 - ColorOS ports support
 - Power profile: less heat, better battery
-- ADIOS I/O scheduler
 - Baseband-guard: protects critical partitions from root apps
 - KernelSU-Next built in, with SuSFS support
 - Flash with Kernel Flasher or recovery

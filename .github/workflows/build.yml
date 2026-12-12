@@ -31,11 +31,6 @@ on:
         required: true
         default: true
         type: boolean
-      adios:
-        description: "ADIOS I/O scheduler (default scheduler)"
-        required: true
-        default: true
-        type: boolean
       power_profile:
         description: "Power profile: less heat, longer battery"
         required: true
@@ -178,18 +173,6 @@ jobs:
           grep -n -A12 '^config LSM$' common/security/Kconfig | grep default
           echo "CONFIG_BBG=y" >> common/arch/arm64/configs/gki_defconfig
 
-      - name: Add ADIOS I/O scheduler
-        if: ${{ inputs.adios }}
-        run: |
-          set -euo pipefail
-          ADIOS_COMMIT=8e7feddde8a3bc5206f6592eaa16908be59bed68
-          git clone -q https://github.com/firelzrd/adios ~/adios
-          git -C ~/adios checkout -q $ADIOS_COMMIT
-          python3 robinhood/scripts/adios.py ~/adios/patches/stable/0001-linux6.12.44-ADIOS-3.3.0.patch ~/kernel/common
-          grep -n -A12 'elevator_get_default(struct' ~/kernel/common/block/elevator.c
-          grep -n adios ~/kernel/common/block/Makefile
-          printf 'CONFIG_MQ_IOSCHED_ADIOS=y\nCONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y\n' >> ~/kernel/common/arch/arm64/configs/gki_defconfig
-
       - name: Apply Robinhood changes
         run: |
           OPLUS=n
@@ -201,7 +184,7 @@ jobs:
           sed -i 's/-maybe-dirty//g' ~/kernel/build/kernel/kleaf/impl/stamp.bzl 2>/dev/null || true
           cd ~/kernel/common && git add -A && git commit -qm "Robinhood Kernel" || true
 
-      - name: Quick compile check (Robinhood + ADIOS)
+      - name: Quick compile check (Robinhood)
         run: |
           set -euo pipefail
           cd ~/kernel
@@ -213,7 +196,6 @@ jobs:
           common/scripts/config --file $HOME/qc/.config -d DEBUG_INFO_BTF -d DEBUG_INFO -d DEBUG_INFO_DWARF5 -e DEBUG_INFO_NONE
           $M olddefconfig >/dev/null
           OBJS=""
-          [ "${{ inputs.adios }}" = "true" ] && OBJS="$OBJS block/adios.o block/elevator.o"
           [ "${{ inputs.oplus_compat }}" = "true" ] && OBJS="$OBJS drivers/robinhood/"
           [ -n "$OBJS" ] && $M $OBJS
           rm -rf ~/qc
@@ -230,7 +212,6 @@ jobs:
           strings dist/Image | grep -q "Linux version 6\.1\.[0-9]*${{ inputs.kernel_name }} " \
             && echo "Short version string: OK" || echo "::warning::version string is not short"
           strings dist/Image | grep -E 'Robinhood: |oplusVersion' | sort -u || true
-          strings dist/Image | grep -q 'Adaptive Deadline I/O Scheduler' && echo 'ADIOS: built in' || echo 'ADIOS: not found'
           strings dist/Image | grep -q 'KernelSU' && echo "KernelSU-Next: built in" || echo "KernelSU-Next: not included"
 
       - name: Package AnyKernel3
