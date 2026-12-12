@@ -1,0 +1,209 @@
+name: Build Robinhood Kernel (malachite)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_name:
+        description: "Name suffix shown in uname / About phone"
+        required: true
+        default: "-Robinhood-v1.0"
+        type: string
+      root:
+        description: "Root solution"
+        required: true
+        default: "none"
+        type: choice
+        options:
+          - none
+          - kernelsu-next
+      stock_sha:
+        description: "Stock GKI commit (from stock uname: -g<sha>)"
+        required: true
+        default: "22bc711aead3"
+        type: string
+      sublevel:
+        description: "Stock kernel sublevel (6.1.X)"
+        required: true
+        default: "157"
+        type: string
+      gki_ref:
+        description: "Optional: force a GKI ref for common (e.g. refs/tags/android14-6.1-2026-07_r5). Empty = auto"
+        required: false
+        default: ""
+        type: string
+      release_tag:
+        description: "Publish a GitHub Release with this tag (e.g. v1.0). Empty = no release"
+        required: false
+        default: ""
+        type: string
+
+env:
+  GKI_MANIFEST: https://android.googlesource.com/kernel/manifest
+  GKI_BRANCH: common-android14-6.1
+  GKI_COMMON: https://android.googlesource.com/kernel/common
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Robinhood
+        uses: actions/checkout@v4
+        with:
+          path: robinhood
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git python3 python-is-python3 curl zip unzip bc bison flex \
+            libssl-dev libelf-dev cpio rsync lz4 file
+          mkdir -p ~/bin
+          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod a+x ~/bin/repo
+          echo "$HOME/bin" >> $GITHUB_PATH
+          git config --global user.name "Robinhood CI"
+          git config --global user.email "ci@robinhood.local"
+
+      - name: Find stock GKI release
+        id: ref
+        run: |
+          set -euo pipefail
+          REF='${{ inputs.gki_ref }}'
+          if [ -z "$REF" ]; then
+            git ls-remote "$GKI_COMMON" > ~/refs.txt
+            # 1) exact stock commit
+            REF=$(awk -v s='${{ inputs.stock_sha }}' 'index($1,s)==1{print $2}' ~/refs.txt | sed 's/\^{}$//' | head -1)
+            if [ -n "$REF" ]; then
+              echo "Exact stock commit found: $REF"
+            else
+              # 2) newest android14-6.1 release with the same sublevel
+              echo "Stock commit not at a ref; searching tags with SUBLEVEL=${{ inputs.sublevel }}"
+              mkdir -p ~/probe && cd ~/probe && git init -q
+              for t in $(awk '{print $2}' ~/refs.txt | grep -E '^refs/tags/android14-6\.1-20[0-9]{2}-[0-9]{2}_r[0-9]+$' \
+                         | sort -V -r | head -40); do
+                git fetch -q --depth=1 "$GKI_COMMON" "$t" || continue
+                SL=$(git show FETCH_HEAD:Makefile | awk '/^SUBLEVEL/{print $3; exit}')
+                echo "$t -> 6.1.$SL"
+                if [ "$SL" = '${{ inputs.sublevel }}' ]; then REF="$t"; break; fi
+              done
+            fi
+          fi
+          [ -n "$REF" ] || { echo "No GKI ref found for 6.1.${{ inputs.sublevel }}"; exit 1; }
+          echo "ref=$REF" >> $GITHUB_OUTPUT
+          echo "GKI ref: \`$REF\`" >> $GITHUB_STEP_SUMMARY
+
+      - name: Sync GKI source (${{ env.GKI_BRANCH }})
+        run: |
+          set -euo pipefail
+          mkdir -p ~/kernel && cd ~/kernel
+          repo init -u "$GKI_MANIFEST" -b "$GKI_BRANCH" --depth=1
+          repo sync -c -j$(nproc) --no-tags --no-clone-bundle --optimized-fetch
+          cd common
+          # Same GKI release as the stock kernel, so MediaTek/Xiaomi vendor
+          # modules see the same kernel internals they were built against.
+          git fetch --depth=1 "$GKI_COMMON" "${{ steps.ref.outputs.ref }}"
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
+          grep -m3 -E '^(VERSION|PATCHLEVEL|SUBLEVEL)' Makefile
+          grep -q "^SUBLEVEL = ${{ inputs.sublevel }}$" Makefile || echo "::warning::SUBLEVEL differs from stock"
+          df -h ~
+
+      - name: Add KernelSU-Next
+        if: ${{ inputs.root == 'kernelsu-next' }}
+        run: |
+          cd ~/kernel
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/dev/kernel/setup.sh" | bash -
+          KSU_VER=$(( 30000 + $(git -C KernelSU-Next rev-list --count HEAD) ))
+          KSU_TAG=$(git -C KernelSU-Next describe --tags --abbrev=0 2>/dev/null || echo v0.0.1)
+          echo "KernelSU-Next version: $KSU_VER ($KSU_TAG)"
+          rm -f common/drivers/kernelsu
+          cp -rL KernelSU-Next/kernel common/drivers/kernelsu
+          if find common/drivers/kernelsu -type l | grep -q .; then
+            echo "Symlinks left in kernelsu:"; find common/drivers/kernelsu -type l; exit 1
+          fi
+          sed -i "s/^KSU_VERSION_FALLBACK := 1/KSU_VERSION_FALLBACK := $KSU_VER/" common/drivers/kernelsu/Kbuild
+          sed -i "s/^KSU_VERSION_TAG_FALLBACK := v0.0.1/KSU_VERSION_TAG_FALLBACK := $KSU_TAG/" common/drivers/kernelsu/Kbuild
+          echo "CONFIG_KSU=y" >> common/arch/arm64/configs/gki_defconfig
+
+      - name: Apply Robinhood changes
+        run: |
+          bash robinhood/scripts/apply.sh ~/kernel/common '${{ inputs.kernel_name }}'
+          sed -i 's/-maybe-dirty//g' ~/kernel/build/kernel/kleaf/impl/stamp.bzl 2>/dev/null || true
+          cd ~/kernel/common && git add -A && git commit -qm "Robinhood Kernel" || true
+
+      - name: Build (Kleaf)
+        run: |
+          set -euo pipefail
+          cd ~/kernel
+          tools/bazel run --config=fast --config=stamp --lto=thin \
+            //common:kernel_aarch64_dist -- --dist_dir=$HOME/kernel/dist
+          ls -la dist | head -50
+          echo "=== Kernel version ==="
+          strings dist/Image | grep -m1 'Linux version' || true
+          strings dist/Image | grep -q "Linux version 6\.1\.[0-9]*${{ inputs.kernel_name }} " \
+            && echo "Short version string: OK" || echo "::warning::version string is not short"
+          strings dist/Image | grep -q 'KernelSU' && echo "KernelSU-Next: built in" || echo "KernelSU-Next: not included"
+
+      - name: Package AnyKernel3
+        run: |
+          set -euo pipefail
+          cd ~
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 ak3
+          rm -rf ak3/.git ak3/.github ak3/modules ak3/patch ak3/ramdisk ak3/README.md
+          cp "$GITHUB_WORKSPACE/robinhood/anykernel/anykernel.sh" ak3/anykernel.sh
+          cp "$GITHUB_WORKSPACE/robinhood/anykernel/banner" ak3/banner
+          NAME='${{ inputs.kernel_name }}'
+          printf 'Version: %s\n' "${NAME#-}" > ak3/version
+          sed -i -e '/AnyKernel3 by osm0sis/d' -e "/grep -oE 'AK_BASE/d" ak3/META-INF/com/google/android/update-binary
+
+          # arm64 magiskboot/busybox from the official Magisk release
+          MAGISK_URL=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/topjohnwu/Magisk/releases/latest \
+            | python3 -c "import sys,json,re; r=json.load(sys.stdin); print(next(a['browser_download_url'] for a in r['assets'] if re.fullmatch(r'Magisk-v[0-9.]+\.apk', a['name'])))")
+          curl -fsSL -o magisk.apk "$MAGISK_URL"
+          mkdir -p magisk64
+          unzip -o -j magisk.apk 'lib/arm64-v8a/*' -d magisk64
+          cp magisk64/libmagiskboot.so ak3/tools/magiskboot
+          cp magisk64/libbusybox.so ak3/tools/busybox
+          if [ -f magisk64/libmagiskpolicy.so ]; then cp magisk64/libmagiskpolicy.so ak3/tools/magiskpolicy; else rm -f ak3/tools/magiskpolicy; fi
+          chmod 755 ak3/tools/*
+          for t in magiskboot busybox; do
+            file ak3/tools/$t | grep -q 'ARM aarch64' || { echo "ERROR: $t is not arm64"; exit 1; }
+          done
+          cp kernel/dist/Image ak3/Image
+          ZIP="Robinhood${NAME#-Robinhood}-malachite-${{ inputs.root }}-$(date +%Y%m%d).zip"
+          (cd ak3 && zip -r9 "../$ZIP" . -x '*.placeholder')
+          mkdir -p ~/upload && mv "$ZIP" ~/upload/
+          cp kernel/dist/Image ~/upload/
+          (cd ~/upload && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: Robinhood-malachite-${{ github.run_number }}
+          path: ~/upload/*
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          cd "$GITHUB_WORKSPACE/robinhood"
+          NOTES="release-notes/$TAG.md"
+          [ -f "$NOTES" ] || { echo "Missing $NOTES"; exit 1; }
+          gh release create "$TAG" ~/upload/*.zip ~/upload/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Robinhood Kernel $TAG for Redmi Note 14 Pro 5G (malachite)" --notes-file "$NOTES"
