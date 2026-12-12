@@ -49,6 +49,11 @@ sub("\tdata->shallow_depth = ad->async_depth;\n",
 sub("sbitmap_queue_min_shallow_depth(&tags->bitmap_tags, ad->async_depth);",
     "sbitmap_queue_min_shallow_depth(&tags->bitmap_tags, 1);")
 sub("timer_shutdown_sync(", "del_timer_sync(")
+# 6.1 calls completed_request for every RQF_ELV request, including flush
+# requests that never got ADIOS data (RQF_ELVPRIV not set).
+sub("static void adios_completed_request(struct request *rq, u64 now) {\n",
+    "static void adios_completed_request(struct request *rq, u64 now) {\n"
+    "\tif (!(rq->rq_flags & RQF_ELVPRIV))\n\t\treturn;\n\n")
 sub("!!(q->limits.features & BLK_FEAT_ROTATIONAL)", "!blk_queue_nonrot(q)")
 for bad in ("BLK_FEAT_", "timer_shutdown", "blk_insert_t"):
     assert bad not in src, bad
