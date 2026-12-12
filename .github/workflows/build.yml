@@ -6,16 +6,41 @@ on:
       kernel_name:
         description: "Name suffix shown in uname / About phone"
         required: true
-        default: "-Robinhood-v1.0"
+        default: "-Robinhood-v1.1"
         type: string
       root:
         description: "Root solution"
         required: true
-        default: "none"
+        default: "kernelsu-next"
         type: choice
         options:
-          - none
           - kernelsu-next
+          - none
+      oplus_compat:
+        description: "ColorOS compat (/proc/oplusVersion)"
+        required: true
+        default: true
+        type: boolean
+      oplus_project:
+        description: "OPlus project number (0 = read hwid.project from Xiaomi)"
+        required: true
+        default: "0"
+        type: string
+      baseband_guard:
+        description: "Baseband-guard: block root apps from writing modem/bootloader partitions"
+        required: true
+        default: true
+        type: boolean
+      adios:
+        description: "ADIOS I/O scheduler (default scheduler)"
+        required: true
+        default: true
+        type: boolean
+      power_profile:
+        description: "Power profile: less heat, longer battery"
+        required: true
+        default: true
+        type: boolean
       stock_sha:
         description: "Stock GKI commit (from stock uname: -g<sha>)"
         required: true
@@ -138,11 +163,57 @@ jobs:
           sed -i "s/^KSU_VERSION_TAG_FALLBACK := v0.0.1/KSU_VERSION_TAG_FALLBACK := $KSU_TAG/" common/drivers/kernelsu/Kbuild
           echo "CONFIG_KSU=y" >> common/arch/arm64/configs/gki_defconfig
 
+      - name: Add Baseband-guard
+        if: ${{ inputs.baseband_guard }}
+        run: |
+          cd ~/kernel
+          curl -LSs https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh | bash
+          rm -f common/security/baseband-guard
+          cp -rL Baseband-guard common/security/baseband-guard
+          rm -rf common/security/baseband-guard/.git common/security/baseband-guard/.github
+          if find common/security/baseband-guard -type l | grep -q .; then
+            echo "Symlinks left:"; find common/security/baseband-guard -type l; exit 1
+          fi
+          sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' common/security/Kconfig
+          grep -n -A12 '^config LSM$' common/security/Kconfig | grep default
+          echo "CONFIG_BBG=y" >> common/arch/arm64/configs/gki_defconfig
+
+      - name: Add ADIOS I/O scheduler
+        if: ${{ inputs.adios }}
+        run: |
+          set -euo pipefail
+          ADIOS_COMMIT=8e7feddde8a3bc5206f6592eaa16908be59bed68
+          git clone -q https://github.com/firelzrd/adios ~/adios
+          git -C ~/adios checkout -q $ADIOS_COMMIT
+          python3 robinhood/scripts/adios.py ~/adios/patches/stable/0001-linux6.12.44-ADIOS-3.3.0.patch ~/kernel/common
+          grep -n -A12 'elevator_get_default(struct' ~/kernel/common/block/elevator.c
+          grep -n adios ~/kernel/common/block/Makefile
+          printf 'CONFIG_MQ_IOSCHED_ADIOS=y\nCONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y\n' >> ~/kernel/common/arch/arm64/configs/gki_defconfig
+
       - name: Apply Robinhood changes
         run: |
-          bash robinhood/scripts/apply.sh ~/kernel/common '${{ inputs.kernel_name }}'
+          OPLUS=n
+          [ "${{ inputs.oplus_compat }}" = "true" ] && OPLUS=y
+          POWER=n
+          [ "${{ inputs.power_profile }}" = "true" ] && POWER=y
+          bash robinhood/scripts/apply.sh "$GITHUB_WORKSPACE/robinhood" ~/kernel/common \
+            '${{ inputs.kernel_name }}' "$OPLUS" '${{ inputs.oplus_project }}' "$POWER"
           sed -i 's/-maybe-dirty//g' ~/kernel/build/kernel/kleaf/impl/stamp.bzl 2>/dev/null || true
           cd ~/kernel/common && git add -A && git commit -qm "Robinhood Kernel" || true
+
+      - name: Quick compile check (Robinhood + ADIOS)
+        run: |
+          set -euo pipefail
+          cd ~/kernel
+          CLANG=$(ls -d prebuilts/clang/host/linux-x86/clang-r* | sort -V | tail -1)/bin
+          export PATH="$HOME/kernel/$CLANG:$PATH"
+          M="make -C common O=$HOME/qc ARCH=arm64 LLVM=1 LLVM_IAS=1 -j$(nproc)"
+          $M gki_defconfig >/dev/null
+          OBJS=""
+          [ "${{ inputs.adios }}" = "true" ] && OBJS="$OBJS block/adios.o block/elevator.o"
+          [ "${{ inputs.oplus_compat }}" = "true" ] && OBJS="$OBJS drivers/robinhood/"
+          [ -n "$OBJS" ] && $M $OBJS
+          rm -rf ~/qc
 
       - name: Build (Kleaf)
         run: |
@@ -155,6 +226,8 @@ jobs:
           strings dist/Image | grep -m1 'Linux version' || true
           strings dist/Image | grep -q "Linux version 6\.1\.[0-9]*${{ inputs.kernel_name }} " \
             && echo "Short version string: OK" || echo "::warning::version string is not short"
+          strings dist/Image | grep -E 'Robinhood: |oplusVersion' | sort -u || true
+          strings dist/Image | grep -q 'Adaptive Deadline I/O Scheduler' && echo 'ADIOS: built in' || echo 'ADIOS: not found'
           strings dist/Image | grep -q 'KernelSU' && echo "KernelSU-Next: built in" || echo "KernelSU-Next: not included"
 
       - name: Package AnyKernel3
