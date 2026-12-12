@@ -209,6 +209,9 @@ jobs:
           export PATH="$HOME/kernel/$CLANG:$PATH"
           M="make -C common O=$HOME/qc ARCH=arm64 LLVM=1 LLVM_IAS=1 -j$(nproc)"
           $M gki_defconfig >/dev/null
+          # compile check only: no BTF host tools needed
+          common/scripts/config --file $HOME/qc/.config -d DEBUG_INFO_BTF -d DEBUG_INFO -d DEBUG_INFO_DWARF5 -e DEBUG_INFO_NONE
+          $M olddefconfig >/dev/null
           OBJS=""
           [ "${{ inputs.adios }}" = "true" ] && OBJS="$OBJS block/adios.o block/elevator.o"
           [ "${{ inputs.oplus_compat }}" = "true" ] && OBJS="$OBJS drivers/robinhood/"
