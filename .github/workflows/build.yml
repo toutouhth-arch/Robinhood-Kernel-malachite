@@ -242,7 +242,7 @@ jobs:
           $M olddefconfig >/dev/null
           OBJS=""
           [ "${{ inputs.oplus_compat }}" = "true" ] && OBJS="$OBJS drivers/robinhood/"
-          [ "${{ inputs.root }}" = "kernelsu-next-susfs" ] && OBJS="$OBJS fs/susfs.o fs/ drivers/kernelsu/"
+          [ "${{ inputs.root }}" = "kernelsu-next-susfs" ] && OBJS="$OBJS fs/"
           [ -n "$OBJS" ] && $M $OBJS
           rm -rf ~/qc
 
