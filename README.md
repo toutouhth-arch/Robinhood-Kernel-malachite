@@ -6,7 +6,7 @@ By **@dv_Achraf** (Telegram).
 
 | | |
 |---|---|
-| Version | **v1.1** |
+| Version | **v1.2** |
 | Linux | **6.1.157** |
 | Root | KernelSU-Next |
 | Tested on | HyperOS 3 (Android 16) |
@@ -17,9 +17,9 @@ By **@dv_Achraf** (Telegram).
 - ColorOS ports support
 - Power profile: less heat, better battery
 - Baseband-guard: protects critical partitions from root apps
-- KernelSU-Next built in, with SuSFS support
+- KernelSU-Next built in, with SuSFS v2.4.0
 - Flash with Kernel Flasher or recovery
-- Kernel name: `6.1.157-Robinhood-v1.1`
+- Kernel name: `6.1.157-Robinhood-v1.2`
 
 ## Robinhood Control
 

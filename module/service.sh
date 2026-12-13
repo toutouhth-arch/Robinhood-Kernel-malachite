@@ -12,7 +12,10 @@ sleep 20
 KSUD=/data/adb/ksud
 SUSFS_DONE=/data/adb/robinhood/susfs_setup
 mkdir -p /data/adb/robinhood
-if [ ! -f "$SUSFS_DONE" ] && [ -x "$KSUD" ] && "$KSUD" susfs autoload status >/dev/null 2>&1; then
+# Kernels with SuSFS built in (Robinhood v1.2+) need no loading.
+BUILTIN_SUSFS=0
+zcat /proc/config.gz 2>/dev/null | grep -q '^CONFIG_KSU_SUSFS=y' && BUILTIN_SUSFS=1
+if [ "$BUILTIN_SUSFS" = 0 ] && [ ! -f "$SUSFS_DONE" ] && [ -x "$KSUD" ] && "$KSUD" susfs autoload status >/dev/null 2>&1; then
 	case "$(uname -r)" in
 	6.1.*)
 		if "$KSUD" susfs autoload enable --kmi android14-6.1 >/dev/null 2>&1; then
