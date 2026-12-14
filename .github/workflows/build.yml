@@ -265,8 +265,14 @@ jobs:
           [ -n "$URL" ] || { echo "No LLVM $MAJOR release for Linux x86_64"; exit 1; }
           echo "LLVM: $URL"
           mkdir -p ~/llvm && curl -fsSL "$URL" | tar -xJ -C ~/llvm --strip-components=1
-          if ldd ~/llvm/bin/clang | grep -q 'libtinfo.so.5 => not found'; then
-            sudo ln -sf "$(ls /usr/lib/x86_64-linux-gnu/libtinfo.so.6* | head -1)" /usr/lib/x86_64-linux-gnu/libtinfo.so.5
+          if ldd ~/llvm/bin/clang | grep -q 'libtinfo.so.5'; then
+            # older LLVM releases need the real libtinfo5 (not in Ubuntu 24.04)
+            POOL=http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/
+            DEB=$(curl -fsSL "$POOL" | grep -o 'libtinfo5_6\.3[^"]*_amd64\.deb' | sort -uV | tail -1)
+            echo "Installing $DEB"
+            curl -fsSL -o /tmp/libtinfo5.deb "$POOL$DEB"
+            sudo rm -f /usr/lib/x86_64-linux-gnu/libtinfo.so.5
+            sudo dpkg -i /tmp/libtinfo5.deb
           fi
           ~/llvm/bin/clang --version | head -1
           echo "$HOME/llvm/bin" >> $GITHUB_PATH
