@@ -267,10 +267,11 @@ jobs:
           mkdir -p ~/llvm && curl -fsSL "$URL" | tar -xJ -C ~/llvm --strip-components=1
           if ldd ~/llvm/bin/clang | grep -q 'libtinfo.so.5'; then
             # older LLVM releases need the real libtinfo5 (not in Ubuntu 24.04)
-            POOL=http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/
-            DEB=$(curl -fsSL "$POOL" | grep -o 'libtinfo5_6\.3[^"]*_amd64\.deb' | sort -uV | tail -1)
+            POOL=http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses
+            for DEB in libtinfo5_6.3-2ubuntu0.1_amd64.deb libtinfo5_6.3-2_amd64.deb; do
+              curl -fsSL -o /tmp/libtinfo5.deb "$POOL/$DEB" && break
+            done
             echo "Installing $DEB"
-            curl -fsSL -o /tmp/libtinfo5.deb "$POOL$DEB"
             sudo rm -f /usr/lib/x86_64-linux-gnu/libtinfo.so.5
             sudo dpkg -i /tmp/libtinfo5.deb
           fi
