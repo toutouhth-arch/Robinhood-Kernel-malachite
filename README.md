@@ -52,6 +52,10 @@ See **Releases**.
 
 Only for malachite.
 
+## Forks
+
+Forks are welcome. Keep the credit to **@dv_Achraf** (Telegram) in your README and releases.
+
 ## License
 
 GPL-2.0, same as the Linux kernel.
