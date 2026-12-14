@@ -291,6 +291,8 @@ jobs:
         run: |
           set -euo pipefail
           cd ~/kernel/common
+          # host tools (libbpf for BTF) are built against the runner's newer glibc
+          sed -i 's/^override CFLAGS += -Werror -Wall/override CFLAGS += -Wall/' tools/lib/bpf/Makefile
           M="make O=$HOME/out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION= KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j$(nproc)"
           $M gki_defconfig
           # export every symbol (vendor modules need the full KMI), thin LTO,
