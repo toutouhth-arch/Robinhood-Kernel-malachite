@@ -17,6 +17,14 @@ on:
           - kernelsu-next-susfs
           - kernelsu-next
           - none
+      clang:
+        description: "Compiler: aosp-17 = same as stock (Kleaf); llvm-N = official LLVM release N (make)"
+        required: true
+        default: "aosp-17"
+        type: choice
+        options:
+          - aosp-17
+          - llvm-18
       susfs_commit:
         description: "SuSFS commit for kernelsu-next-susfs (empty = latest on gki-android14-6.1)"
         required: false
@@ -246,12 +254,50 @@ jobs:
           [ -n "$OBJS" ] && $M $OBJS
           rm -rf ~/qc
 
+      - name: Get LLVM release
+        if: ${{ inputs.clang != 'aosp-17' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          MAJOR='${{ inputs.clang }}'; MAJOR=${MAJOR#llvm-}
+          URL=$(gh api --paginate repos/llvm/llvm-project/releases --jq '.[] | select(.prerelease|not) | select(.tag_name|startswith("llvmorg-'"$MAJOR"'.")) | .assets[] | select(.name|test("^(LLVM-[0-9.]+-Linux-X64|clang\\+llvm-[0-9.]+-x86_64-linux-gnu[a-z0-9.-]*)\\.tar\\.xz$")) | .browser_download_url' | head -1 || true)
+          [ -n "$URL" ] || { echo "No LLVM $MAJOR release for Linux x86_64"; exit 1; }
+          echo "LLVM: $URL"
+          mkdir -p ~/llvm && curl -fsSL "$URL" | tar -xJ -C ~/llvm --strip-components=1
+          if ldd ~/llvm/bin/clang | grep -q 'libtinfo.so.5 => not found'; then
+            sudo ln -sf "$(ls /usr/lib/x86_64-linux-gnu/libtinfo.so.6* | head -1)" /usr/lib/x86_64-linux-gnu/libtinfo.so.5
+          fi
+          ~/llvm/bin/clang --version | head -1
+          echo "$HOME/llvm/bin" >> $GITHUB_PATH
+
       - name: Build (Kleaf)
+        if: ${{ inputs.clang == 'aosp-17' }}
         run: |
           set -euo pipefail
           cd ~/kernel
           tools/bazel run --config=fast --config=stamp --lto=thin \
             //common:kernel_aarch64_dist -- --dist_dir=$HOME/kernel/dist
+
+      - name: Build (make, ${{ inputs.clang }})
+        if: ${{ inputs.clang != 'aosp-17' }}
+        run: |
+          set -euo pipefail
+          cd ~/kernel/common
+          M="make O=$HOME/out ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION= KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j$(nproc)"
+          $M gki_defconfig
+          # export every symbol (vendor modules need the full KMI), thin LTO,
+          # and don't stop on new warnings from a newer compiler
+          scripts/config --file $HOME/out/.config -d TRIM_UNUSED_KSYMS -d LTO_CLANG_FULL -e LTO_CLANG_THIN -d WERROR
+          $M olddefconfig
+          grep -E '^CONFIG_(LTO_CLANG|KSU|KSU_SUSFS|BBG|LOCALVERSION)=' $HOME/out/.config || true
+          $M Image
+          mkdir -p ~/kernel/dist && cp $HOME/out/arch/arm64/boot/Image ~/kernel/dist/Image
+
+      - name: Check kernel
+        run: |
+          set -euo pipefail
+          cd ~/kernel
           ls -la dist | head -50
           echo "=== Kernel version ==="
           strings dist/Image | grep -m1 'Linux version' || true
@@ -287,7 +333,8 @@ jobs:
             file ak3/tools/$t | grep -q 'ARM aarch64' || { echo "ERROR: $t is not arm64"; exit 1; }
           done
           cp kernel/dist/Image ak3/Image
-          ZIP="Robinhood${NAME#-Robinhood}-malachite-${{ inputs.root }}-$(date +%Y%m%d).zip"
+          CL='${{ inputs.clang }}'; [ "$CL" = aosp-17 ] && CL="" || CL="-clang${CL#llvm-}"
+          ZIP="Robinhood${NAME#-Robinhood}-malachite-${{ inputs.root }}${CL}-$(date +%Y%m%d).zip"
           (cd ak3 && zip -r9 "../$ZIP" . -x '*.placeholder')
           mkdir -p ~/upload && mv "$ZIP" ~/upload/
           cp kernel/dist/Image ~/upload/
