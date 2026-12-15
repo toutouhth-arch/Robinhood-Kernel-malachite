@@ -15,6 +15,7 @@ on:
         type: choice
         options:
           - kernelsu-next-susfs
+          - sukisu-susfs
           - kernelsu-next
           - none
       clang:
@@ -28,7 +29,7 @@ on:
           - llvm-22
           - llvm-23
       susfs_commit:
-        description: "SuSFS commit for kernelsu-next-susfs (empty = latest on gki-android14-6.1)"
+        description: "SuSFS commit for the *-susfs roots (empty = latest on gki-android14-6.1)"
         required: false
         default: ""
         type: string
@@ -157,39 +158,65 @@ jobs:
           grep -q "^SUBLEVEL = ${{ inputs.sublevel }}$" Makefile || echo "::warning::SUBLEVEL differs from stock"
           df -h ~
 
-      - name: Add KernelSU-Next
+      - name: Add root (KernelSU-Next / SukiSU)
         if: ${{ inputs.root != 'none' }}
         run: |
           set -euo pipefail
           cd ~/kernel
-          if [ '${{ inputs.root }}' = 'kernelsu-next-susfs' ]; then
+          case '${{ inputs.root }}' in
+          kernelsu-next-susfs)
             curl -LSs "https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
-          else
+            KDIR=KernelSU-Next ;;
+          kernelsu-next)
             curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/dev/kernel/setup.sh" | bash -
-          fi
-          KSU_VER=$(( 30000 + $(git -C KernelSU-Next rev-list --count HEAD) ))
-          KSU_TAG=$(git -C KernelSU-Next describe --tags --abbrev=0 2>/dev/null || echo v0.0.1)
-          echo "KernelSU-Next: $(git -C KernelSU-Next log -1 --format='%h %s') -> $KSU_VER ($KSU_TAG)"
+            KDIR=KernelSU-Next ;;
+          sukisu-susfs)
+            curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/builtin/kernel/setup.sh" | bash -s builtin
+            KDIR=KernelSU ;;
+          esac
+          echo "Root: $(git -C $KDIR log -1 --format='%h %s')"
           rm -f common/drivers/kernelsu
-          cp -rL KernelSU-Next/kernel common/drivers/kernelsu
+          cp -rL $KDIR/kernel common/drivers/kernelsu
           if find common/drivers/kernelsu -type l | grep -q .; then
             echo "Symlinks left in kernelsu:"; find common/drivers/kernelsu -type l; exit 1
           fi
-          sed -i "s/^KSU_VERSION_FALLBACK := 1/KSU_VERSION_FALLBACK := $KSU_VER/" common/drivers/kernelsu/Kbuild
-          sed -i "s/^KSU_VERSION_TAG_FALLBACK := v0.0.1/KSU_VERSION_TAG_FALLBACK := $KSU_TAG/" common/drivers/kernelsu/Kbuild
+          if [ "$KDIR" = KernelSU-Next ]; then
+            KSU_VER=$(( 30000 + $(git -C $KDIR rev-list --count HEAD) ))
+            KSU_TAG=$(git -C $KDIR describe --tags --abbrev=0 2>/dev/null || echo v0.0.1)
+            sed -i "s/^KSU_VERSION_FALLBACK := 1/KSU_VERSION_FALLBACK := $KSU_VER/" common/drivers/kernelsu/Kbuild
+            sed -i "s/^KSU_VERSION_TAG_FALLBACK := v0.0.1/KSU_VERSION_TAG_FALLBACK := $KSU_TAG/" common/drivers/kernelsu/Kbuild
+          else
+            # SukiSU computes its version from git/GitHub at build time; the
+            # copied tree has no .git, so fix the values here (same formula).
+            git -C $KDIR fetch -q origin main
+            COUNT=$(git -C $KDIR rev-list --count origin/main)
+            KSU_VER=$(( 30000 + COUNT - 4001 ))
+            KSU_TAG=$(git -C $KDIR describe --tags --abbrev=0 origin/main 2>/dev/null | sed 's/^v//' || true)
+            KSU_TAG=${KSU_TAG:-3.0.0}
+            KSU_FULL="v$KSU_TAG-$(git -C $KDIR rev-parse --short=8 HEAD)@builtin"
+            MK=common/drivers/kernelsu/Makefile
+            sed -i -e 's/^KSU_GITHUB_VER .*/KSU_GITHUB_VER   :=/' -e 's/^GITHUB_COMMITS .*/GITHUB_COMMITS   :=/' \
+              -e "s/^KSU_VERSION     := .*/KSU_VERSION     := $KSU_VER/" \
+              -e "s/^KSU_VERSION_FULL := .*/KSU_VERSION_FULL := $KSU_FULL/" "$MK"
+            sed -i '/fetch --unshallow/d' "$MK"
+            grep -n -E '^(KSU_VERSION|KSU_VERSION_FULL|KSU_GITHUB_VER|GITHUB_COMMITS) ' "$MK"
+          fi
+          echo "Root version: $KSU_VER ($KSU_TAG)"
           echo "CONFIG_KSU=y" >> common/arch/arm64/configs/gki_defconfig
 
       - name: Add SuSFS
-        if: ${{ inputs.root == 'kernelsu-next-susfs' }}
+        if: ${{ endsWith(inputs.root, '-susfs') }}
         run: |
           set -euo pipefail
           cd ~
           git clone -q https://gitlab.com/simonpunk/susfs4ksu.git -b gki-android14-6.1 susfs4ksu
           [ -n '${{ inputs.susfs_commit }}' ] && git -C susfs4ksu checkout -q '${{ inputs.susfs_commit }}'
           cd susfs4ksu
-          git fetch -q https://gitlab.com/pershoot/susfs4ksu.git \
-            6387756d64b3ab9ececefc4523627a9ee05a7519 161c058fed5544a6573d87124f346dadd5c4962d
-          git cherry-pick 6387756d64b3ab9ececefc4523627a9ee05a7519 161c058fed5544a6573d87124f346dadd5c4962d
+          if [ '${{ inputs.root }}' = 'kernelsu-next-susfs' ]; then
+            git fetch -q https://gitlab.com/pershoot/susfs4ksu.git \
+              6387756d64b3ab9ececefc4523627a9ee05a7519 161c058fed5544a6573d87124f346dadd5c4962d
+            git cherry-pick 6387756d64b3ab9ececefc4523627a9ee05a7519 161c058fed5544a6573d87124f346dadd5c4962d
+          fi
           grep -h -m1 -o 'SUSFS_VERSION "[^"]*"' kernel_patches/include/linux/susfs.h || true
           echo "SuSFS: $(git log -1 --format='%h %s')"
           cd ~/kernel/common
@@ -252,7 +279,7 @@ jobs:
           $M olddefconfig >/dev/null
           OBJS=""
           [ "${{ inputs.oplus_compat }}" = "true" ] && OBJS="$OBJS drivers/robinhood/"
-          [ "${{ inputs.root }}" = "kernelsu-next-susfs" ] && OBJS="$OBJS fs/"
+          case "${{ inputs.root }}" in *-susfs) OBJS="$OBJS fs/";; esac
           [ -n "$OBJS" ] && $M $OBJS
           rm -rf ~/qc
 
@@ -299,7 +326,9 @@ jobs:
           PAHOLE=$HOME/kernel/prebuilts/kernel-build-tools/linux-x86/bin/pahole
           if [ ! -x "$PAHOLE" ]; then sudo apt-get install -y dwarves >/dev/null; PAHOLE=$(command -v pahole); fi
           $PAHOLE --version
-          M="make O=$HOME/out ARCH=arm64 LLVM=1 LLVM_IAS=1 PAHOLE=$PAHOLE LOCALVERSION= KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j$(nproc)"
+          # /proc/version in the format Android Settings expects ("#1 SMP PREEMPT <date>")
+          export KBUILD_BUILD_TIMESTAMP="$(LC_ALL=C date -u '+%a %b %e %H:%M:%S UTC %Y')"
+          M="make O=$HOME/out ARCH=arm64 LLVM=1 LLVM_IAS=1 PAHOLE=$PAHOLE LOCALVERSION= KBUILD_BUILD_VERSION=1 KBUILD_BUILD_USER=dv_Achraf KBUILD_BUILD_HOST=Robinhood KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j$(nproc)"
           $M gki_defconfig
           # export every symbol (vendor modules need the full KMI), thin LTO,
           # and don't stop on new warnings from a newer compiler
@@ -319,7 +348,9 @@ jobs:
           strings dist/Image | grep -q "Linux version 6\.1\.[0-9]*${{ inputs.kernel_name }} " \
             && echo "Short version string: OK" || echo "::warning::version string is not short"
           strings dist/Image | grep -E 'Robinhood: |oplusVersion' | sort -u || true
-          strings dist/Image | grep -q 'KernelSU' && echo "KernelSU-Next: built in" || echo "KernelSU-Next: not included"
+          strings dist/Image | grep -q -E 'Linux version [^ ]+ \([^)]+\) .* #[0-9]+ SMP.* (Mon|Tue|Wed|Thu|Fri|Sat|Sun) ' \
+            && echo "Settings version format: OK" || echo "::warning::/proc/version format may show Unavailable in Settings"
+          strings dist/Image | grep -q 'KernelSU' && echo "Root (${{ inputs.root }}): built in" || echo "Root: not included"
           strings dist/Image | grep -o -m1 'v2\.[0-9]\.[0-9]' >/dev/null; strings dist/Image | grep -i -m3 'susfs.*v2\.\|v2\.[0-9]\.[0-9].*susfs' || true
 
       - name: Package AnyKernel3
