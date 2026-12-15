@@ -191,7 +191,7 @@ jobs:
             git -C $KDIR fetch -q origin main
             COUNT=$(git -C $KDIR rev-list --count origin/main)
             KSU_VER=$(( 30000 + COUNT - 4001 ))
-            KSU_TAG=$(git -C $KDIR describe --tags --abbrev=0 origin/main 2>/dev/null | sed 's/^v//' || true)
+            KSU_TAG=$(git -C $KDIR describe --tags --abbrev=0 --match 'v[0-9]*' origin/main 2>/dev/null | sed 's/^v//' || true)
             KSU_TAG=${KSU_TAG:-3.0.0}
             KSU_FULL="v$KSU_TAG-$(git -C $KDIR rev-parse --short=8 HEAD)@builtin"
             MK=common/drivers/kernelsu/Makefile
