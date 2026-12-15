@@ -25,6 +25,8 @@ on:
         options:
           - aosp-17
           - llvm-18
+          - llvm-22
+          - llvm-23
       susfs_commit:
         description: "SuSFS commit for kernelsu-next-susfs (empty = latest on gki-android14-6.1)"
         required: false
